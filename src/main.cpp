@@ -4,6 +4,7 @@
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "driver/gpio.h"
+#include "driver/ledc.h"
 #include "driver/i2c.h"
 #include "esp_adc/adc_oneshot.h"
 #include "dht.h"
@@ -20,6 +21,7 @@
 #define I2C_MASTER_SCL_IO GPIO_NUM_22
 #define I2C_MASTER_FREQ_HZ 100000
 #define OLED_ADDRESS 0x3C
+#define BUZZER_PIN GPIO_NUM_26
 
 struct SensorData {
     float temperature;
@@ -140,13 +142,47 @@ void DisplayTask(void *pvParameters)
     }
 }
 
+static void buzzer_init(void)
+{
+    ledc_timer_config_t timer = {};
+    timer.speed_mode      = LEDC_LOW_SPEED_MODE;
+    timer.duty_resolution = LEDC_TIMER_10_BIT;
+    timer.timer_num       = LEDC_TIMER_0;
+    timer.freq_hz         = 2000;
+    timer.clk_cfg         = LEDC_AUTO_CLK;
+    ledc_timer_config(&timer);
+
+    ledc_channel_config_t ch = {};
+    ch.gpio_num   = BUZZER_PIN;
+    ch.speed_mode = LEDC_LOW_SPEED_MODE;
+    ch.channel    = LEDC_CHANNEL_0;
+    ch.timer_sel  = LEDC_TIMER_0;
+    ch.duty       = 0;
+    ledc_channel_config(&ch);
+}
+
+// freq 0 = silent
+static void buzzer_tone(uint32_t freq)
+{
+    if (freq == 0) {
+        ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
+    } else {
+        ledc_set_freq(LEDC_LOW_SPEED_MODE, LEDC_TIMER_0, freq);
+        ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 512);
+    }
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+}
+
 void AlarmTask(void *pvParameters)
 {
     SensorData sensorData;
 
     for (;;) {
         if (xQueueReceive(alarmQueue, &sensorData, portMAX_DELAY) == pdTRUE) {
-            if (systemState == SystemState::INACTIVE) continue;
+            if (systemState == SystemState::INACTIVE) {
+                buzzer_tone(0);
+                continue;
+            }
 
             AlarmState state = evaluateTemperature(sensorData.temperature);
             printf("Alarm Data: Temperature %.2f C\n",
@@ -155,12 +191,15 @@ void AlarmTask(void *pvParameters)
             switch (state) {
                 case AlarmState::NORMAL:
                     printf("Alarm State: NORMAL\n");
+                    buzzer_tone(0);
                     break;
                 case AlarmState::LOW_TEMPERATURE:
                     printf("Alarm State: LOW TEMPERATURE\n");
+                    buzzer_tone(1000);
                     break;
                 case AlarmState::HIGH_TEMPERATURE:
                     printf("Alarm State: HIGH TEMPERATURE\n");
+                    buzzer_tone(3000);
                     break;
             }
         }
@@ -261,6 +300,8 @@ extern "C" void app_main(void)
     pir_config.pull_down_en = GPIO_PULLDOWN_DISABLE;
     pir_config.intr_type = GPIO_INTR_DISABLE;
     gpio_config(&pir_config);
+
+    buzzer_init();
 
     adc_oneshot_unit_init_cfg_t adc_config = {};
     adc_config.unit_id = ADC_UNIT_1;
