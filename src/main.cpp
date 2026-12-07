@@ -397,9 +397,9 @@ extern "C" void app_main(void)
         return;
     }
 
-    xTaskCreate(SensorTask, "SensorTask", 4096, NULL, 5, NULL);
-    xTaskCreate(DisplayTask, "DisplayTask", 4096, NULL, 4, NULL);
-    xTaskCreate(AlarmTask, "AlarmTask", 4096, NULL, 4, NULL);
-    xTaskCreate(InputTask, "InputTask", 4096, NULL, 4, NULL);
-    xTaskCreate(MotionTask, "MotionTask", 4096, NULL, 4, NULL);
+    xTaskCreate(SensorTask, "SensorTask", 4096, NULL, 2, NULL);
+    xTaskCreate(DisplayTask, "DisplayTask", 4096, NULL, 1, NULL);
+    xTaskCreate(AlarmTask, "AlarmTask", 4096, NULL, 2, NULL);
+    xTaskCreate(InputTask, "InputTask", 4096, NULL, 3, NULL);
+    xTaskCreate(MotionTask, "MotionTask", 4096, NULL, 3, NULL);
 }
