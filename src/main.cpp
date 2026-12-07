@@ -6,6 +6,7 @@
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "freertos/event_groups.h"
+#include "freertos/semphr.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "driver/i2c.h"
@@ -43,6 +44,7 @@ enum class SystemState { ACTIVE, INACTIVE };
 
 std::atomic<DisplayMode> currentMode{DisplayMode::TEMPERATURE};
 EventGroupHandle_t systemEvents;
+SemaphoreHandle_t serialMutex;
 adc_oneshot_unit_handle_t adc_handle;
 QueueHandle_t displayQueue, alarmQueue;
 ssd1306_handle_t oled;
@@ -64,7 +66,9 @@ void readSensors(SensorData *data)
         data->temperature = temperature;
         data->humidity = humidity;
     } else {
+        xSemaphoreTake(serialMutex, portMAX_DELAY);
         printf("DHT22 read failed: %s\n", esp_err_to_name(result));
+        xSemaphoreGive(serialMutex);
     }
 
     int rawLdr = 0;
@@ -78,10 +82,12 @@ void readSensors(SensorData *data)
     data->motionDetected =
         (xEventGroupGetBits(systemEvents) & EVENT_MOTION) != 0;
 
+    xSemaphoreTake(serialMutex, portMAX_DELAY);
     printf("\nTemperature: %.2f C\n", data->temperature);
     printf("Humidity: %.2f %%\n", data->humidity);
     printf("LDR Raw: %d\n", rawLdr);
     printf("Relative Light Level: %d %%\n", data->lightLevel);
+    xSemaphoreGive(serialMutex);
 }
 
 void SensorTask(void *pvParameters)
@@ -209,25 +215,28 @@ void AlarmTask(void *pvParameters)
                 continue;
             }
 
-            printf("Alarm Data: Temperature %.2f C\n",
-                sensorData.temperature);
+            const char *alarmLabel = "NORMAL";
+            uint32_t frequency = 0;
 
             switch (state) {
                 case AlarmState::NORMAL:
-                    printf("Alarm State: NORMAL\n");
-                    buzzer_tone(0);
                     break;
-
                 case AlarmState::LOW_TEMPERATURE:
-                    printf("Alarm State: LOW TEMPERATURE\n");
-                    buzzer_tone(1000);
+                    alarmLabel = "LOW TEMPERATURE";
+                    frequency = 1000;
                     break;
-
                 case AlarmState::HIGH_TEMPERATURE:
-                    printf("Alarm State: HIGH TEMPERATURE\n");
-                    buzzer_tone(3000);
+                    alarmLabel = "HIGH TEMPERATURE";
+                    frequency = 3000;
                     break;
             }
+
+            xSemaphoreTake(serialMutex, portMAX_DELAY);
+            printf("Alarm Data: Temperature %.2f C\n",
+                sensorData.temperature);
+            printf("Alarm State: %s\n", alarmLabel);
+            xSemaphoreGive(serialMutex);
+            buzzer_tone(frequency);
         }
     }
 }
@@ -282,7 +291,9 @@ void MotionTask(void *pvParameters)
             lastMotionTime = xTaskGetTickCount();
 
             if (!motionActive) {
+                xSemaphoreTake(serialMutex, portMAX_DELAY);
                 printf("Motion detected - ACTIVE\n");
+                xSemaphoreGive(serialMutex);
                 motionActive = true;
             }
         } else {
@@ -297,7 +308,9 @@ void MotionTask(void *pvParameters)
                 (xTaskGetTickCount() - lastMotionTime) >=
                 pdMS_TO_TICKS(15000)) {
 
+                xSemaphoreTake(serialMutex, portMAX_DELAY);
                 printf("No motion for 15 seconds - INACTIVE\n");
+                xSemaphoreGive(serialMutex);
                 xEventGroupClearBits(systemEvents, EVENT_ACTIVE);
             }
         }
@@ -377,6 +390,12 @@ extern "C" void app_main(void)
     systemEvents = xEventGroupCreate();
     configASSERT(systemEvents != NULL);
     xEventGroupSetBits(systemEvents, EVENT_ACTIVE);
+
+    serialMutex = xSemaphoreCreateMutex();
+    if (serialMutex == NULL) {
+        printf("Failed to create serial mutex\n");
+        return;
+    }
 
     xTaskCreate(SensorTask, "SensorTask", 4096, NULL, 5, NULL);
     xTaskCreate(DisplayTask, "DisplayTask", 4096, NULL, 4, NULL);
