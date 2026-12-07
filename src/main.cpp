@@ -1,8 +1,11 @@
+
 #include <stdio.h>
 #include <stdbool.h>
+#include <atomic>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
+#include "freertos/event_groups.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "driver/i2c.h"
@@ -23,6 +26,10 @@
 #define OLED_ADDRESS 0x3C
 #define BUZZER_PIN GPIO_NUM_26
 
+#define EVENT_ACTIVE BIT0
+#define EVENT_MOTION BIT1
+#define EVENT_ALARM BIT2
+
 struct SensorData {
     float temperature;
     float humidity;
@@ -34,8 +41,8 @@ enum class DisplayMode { TEMPERATURE, HUMIDITY, LIGHT, MOTION };
 enum class AlarmState { NORMAL, LOW_TEMPERATURE, HIGH_TEMPERATURE };
 enum class SystemState { ACTIVE, INACTIVE };
 
-DisplayMode currentMode = DisplayMode::TEMPERATURE;
-SystemState systemState = SystemState::ACTIVE;
+std::atomic<DisplayMode> currentMode{DisplayMode::TEMPERATURE};
+EventGroupHandle_t systemEvents;
 adc_oneshot_unit_handle_t adc_handle;
 QueueHandle_t displayQueue, alarmQueue;
 ssd1306_handle_t oled;
@@ -68,7 +75,8 @@ void readSensors(SensorData *data)
     if (lightLevel > 100) lightLevel = 100;
 
     data->lightLevel = lightLevel;
-    data->motionDetected = gpio_get_level(PIR_PIN);
+    data->motionDetected =
+        (xEventGroupGetBits(systemEvents) & EVENT_MOTION) != 0;
 
     printf("\nTemperature: %.2f C\n", data->temperature);
     printf("Humidity: %.2f %%\n", data->humidity);
@@ -79,7 +87,7 @@ void readSensors(SensorData *data)
 void SensorTask(void *pvParameters)
 {
     TickType_t lastWakeTime = xTaskGetTickCount();
-    SensorData sensorData;
+    SensorData sensorData{};
 
     for (;;) {
         readSensors(&sensorData);
@@ -91,16 +99,22 @@ void SensorTask(void *pvParameters)
 
 void DisplayTask(void *pvParameters)
 {
-    SensorData sensorData;
+    SensorData sensorData{};
 
     for (;;) {
         if (xQueueReceive(displayQueue, &sensorData, portMAX_DELAY) == pdTRUE) {
-            if (systemState == SystemState::INACTIVE) continue;
+            EventBits_t bits = xEventGroupGetBits(systemEvents);
+
+            if (!(bits & EVENT_ACTIVE)) {
+                ssd1306_clear_screen(oled, 0x00);
+                ssd1306_refresh_gram(oled);
+                continue;
+            }
 
             char line[32];
             ssd1306_clear_screen(oled, 0x00);
 
-            switch (currentMode) {
+            switch (currentMode.load()) {
                 case DisplayMode::TEMPERATURE:
                     ssd1306_draw_string(oled, 0, 0,
                         (const uint8_t *)"TEMPERATURE", 16, 1);
@@ -132,10 +146,14 @@ void DisplayTask(void *pvParameters)
                     ssd1306_draw_string(oled, 0, 0,
                         (const uint8_t *)"MOTION", 16, 1);
                     ssd1306_draw_string(oled, 0, 24,
-                        (const uint8_t *)(sensorData.motionDetected
+                        (const uint8_t *)((bits & EVENT_MOTION)
                             ? "DETECTED" : "NO MOTION"), 16, 1);
                     break;
             }
+
+            if (bits & EVENT_ALARM)
+                ssd1306_draw_string(oled, 0, 48,
+                    (const uint8_t *)"ALARM", 16, 1);
 
             ssd1306_refresh_gram(oled);
         }
@@ -145,23 +163,22 @@ void DisplayTask(void *pvParameters)
 static void buzzer_init(void)
 {
     ledc_timer_config_t timer = {};
-    timer.speed_mode      = LEDC_LOW_SPEED_MODE;
+    timer.speed_mode = LEDC_LOW_SPEED_MODE;
     timer.duty_resolution = LEDC_TIMER_10_BIT;
-    timer.timer_num       = LEDC_TIMER_0;
-    timer.freq_hz         = 2000;
-    timer.clk_cfg         = LEDC_AUTO_CLK;
+    timer.timer_num = LEDC_TIMER_0;
+    timer.freq_hz = 2000;
+    timer.clk_cfg = LEDC_AUTO_CLK;
     ledc_timer_config(&timer);
 
     ledc_channel_config_t ch = {};
-    ch.gpio_num   = BUZZER_PIN;
+    ch.gpio_num = BUZZER_PIN;
     ch.speed_mode = LEDC_LOW_SPEED_MODE;
-    ch.channel    = LEDC_CHANNEL_0;
-    ch.timer_sel  = LEDC_TIMER_0;
-    ch.duty       = 0;
+    ch.channel = LEDC_CHANNEL_0;
+    ch.timer_sel = LEDC_TIMER_0;
+    ch.duty = 0;
     ledc_channel_config(&ch);
 }
 
-// freq 0 = silent
 static void buzzer_tone(uint32_t freq)
 {
     if (freq == 0) {
@@ -170,21 +187,28 @@ static void buzzer_tone(uint32_t freq)
         ledc_set_freq(LEDC_LOW_SPEED_MODE, LEDC_TIMER_0, freq);
         ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 512);
     }
+
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
 }
 
 void AlarmTask(void *pvParameters)
 {
-    SensorData sensorData;
+    SensorData sensorData{};
 
     for (;;) {
         if (xQueueReceive(alarmQueue, &sensorData, portMAX_DELAY) == pdTRUE) {
-            if (systemState == SystemState::INACTIVE) {
+            AlarmState state = evaluateTemperature(sensorData.temperature);
+
+            if (state == AlarmState::NORMAL)
+                xEventGroupClearBits(systemEvents, EVENT_ALARM);
+            else
+                xEventGroupSetBits(systemEvents, EVENT_ALARM);
+
+            if (!(xEventGroupGetBits(systemEvents) & EVENT_ACTIVE)) {
                 buzzer_tone(0);
                 continue;
             }
 
-            AlarmState state = evaluateTemperature(sensorData.temperature);
             printf("Alarm Data: Temperature %.2f C\n",
                 sensorData.temperature);
 
@@ -193,10 +217,12 @@ void AlarmTask(void *pvParameters)
                     printf("Alarm State: NORMAL\n");
                     buzzer_tone(0);
                     break;
+
                 case AlarmState::LOW_TEMPERATURE:
                     printf("Alarm State: LOW TEMPERATURE\n");
                     buzzer_tone(1000);
                     break;
+
                 case AlarmState::HIGH_TEMPERATURE:
                     printf("Alarm State: HIGH TEMPERATURE\n");
                     buzzer_tone(3000);
@@ -211,7 +237,8 @@ void InputTask(void *pvParameters)
     int lastCLK = gpio_get_level(ENCODER_CLK);
 
     for (;;) {
-        if (systemState == SystemState::INACTIVE) {
+        if (!(xEventGroupGetBits(systemEvents) & EVENT_ACTIVE)) {
+            lastCLK = gpio_get_level(ENCODER_CLK);
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
@@ -223,11 +250,13 @@ void InputTask(void *pvParameters)
             int mode;
 
             if (currentDT == 0) {
-                mode = static_cast<int>(currentMode) + 1;
+                mode = static_cast<int>(currentMode.load()) + 1;
+
                 if (mode > static_cast<int>(DisplayMode::MOTION))
                     mode = static_cast<int>(DisplayMode::TEMPERATURE);
             } else {
-                mode = static_cast<int>(currentMode) - 1;
+                mode = static_cast<int>(currentMode.load()) - 1;
+
                 if (mode < static_cast<int>(DisplayMode::TEMPERATURE))
                     mode = static_cast<int>(DisplayMode::MOTION);
             }
@@ -249,27 +278,27 @@ void MotionTask(void *pvParameters)
         int motion = gpio_get_level(PIR_PIN);
 
         if (motion == 1) {
+            xEventGroupSetBits(systemEvents, EVENT_MOTION | EVENT_ACTIVE);
             lastMotionTime = xTaskGetTickCount();
 
             if (!motionActive) {
                 printf("Motion detected - ACTIVE\n");
-                systemState = SystemState::ACTIVE;
                 motionActive = true;
             }
         } else {
+            xEventGroupClearBits(systemEvents, EVENT_MOTION);
+
             if (motionActive) {
                 motionActive = false;
                 lastMotionTime = xTaskGetTickCount();
             }
 
-            if (systemState == SystemState::ACTIVE &&
+            if ((xEventGroupGetBits(systemEvents) & EVENT_ACTIVE) &&
                 (xTaskGetTickCount() - lastMotionTime) >=
                 pdMS_TO_TICKS(15000)) {
 
                 printf("No motion for 15 seconds - INACTIVE\n");
-                systemState = SystemState::INACTIVE;
-                ssd1306_clear_screen(oled, 0x00);
-                ssd1306_refresh_gram(oled);
+                xEventGroupClearBits(systemEvents, EVENT_ACTIVE);
             }
         }
 
@@ -287,6 +316,7 @@ extern "C" void app_main(void)
         (1ULL << ENCODER_CLK) |
         (1ULL << ENCODER_DT) |
         (1ULL << ENCODER_SW);
+
     encoder_config.mode = GPIO_MODE_INPUT;
     encoder_config.pull_up_en = GPIO_PULLUP_ENABLE;
     encoder_config.pull_down_en = GPIO_PULLDOWN_DISABLE;
@@ -343,6 +373,10 @@ extern "C" void app_main(void)
         printf("Failed to create sensor queues\n");
         return;
     }
+
+    systemEvents = xEventGroupCreate();
+    configASSERT(systemEvents != NULL);
+    xEventGroupSetBits(systemEvents, EVENT_ACTIVE);
 
     xTaskCreate(SensorTask, "SensorTask", 4096, NULL, 5, NULL);
     xTaskCreate(DisplayTask, "DisplayTask", 4096, NULL, 4, NULL);
