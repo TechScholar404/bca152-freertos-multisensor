@@ -1,3 +1,4 @@
+
 #include <stdio.h>
 #include "display.h"
 #include "sensors.h"
@@ -61,43 +62,43 @@ void DisplayTask(void *pvParameters)
             switch (currentMode.load()) {
                 case DisplayMode::TEMPERATURE:
                     ssd1306_draw_string(oled, 0, 0,
-                        (const uint8_t *)"TEMPERATURE", 16, 1);
+                        reinterpret_cast<const uint8_t *>("TEMPERATURE"), 16, 1);
                     snprintf(line, sizeof(line), "%.1f C",
                         sensorData.temperature);
                     ssd1306_draw_string(oled, 0, 24,
-                        (const uint8_t *)line, 16, 1);
+                        reinterpret_cast<const uint8_t *>(line), 16, 1);
                     break;
 
                 case DisplayMode::HUMIDITY:
                     ssd1306_draw_string(oled, 0, 0,
-                        (const uint8_t *)"HUMIDITY", 16, 1);
+                        reinterpret_cast<const uint8_t *>("HUMIDITY"), 16, 1);
                     snprintf(line, sizeof(line), "%.1f%%",
                         sensorData.humidity);
                     ssd1306_draw_string(oled, 0, 24,
-                        (const uint8_t *)line, 16, 1);
+                        reinterpret_cast<const uint8_t *>(line), 16, 1);
                     break;
 
                 case DisplayMode::LIGHT:
                     ssd1306_draw_string(oled, 0, 0,
-                        (const uint8_t *)"LIGHT", 16, 1);
+                        reinterpret_cast<const uint8_t *>("LIGHT"), 16, 1);
                     snprintf(line, sizeof(line), "%d%%",
                         sensorData.lightLevel);
                     ssd1306_draw_string(oled, 0, 24,
-                        (const uint8_t *)line, 16, 1);
+                        reinterpret_cast<const uint8_t *>(line), 16, 1);
                     break;
 
                 case DisplayMode::MOTION:
                     ssd1306_draw_string(oled, 0, 0,
-                        (const uint8_t *)"MOTION", 16, 1);
+                        reinterpret_cast<const uint8_t *>("MOTION"), 16, 1);
                     ssd1306_draw_string(oled, 0, 24,
-                        (const uint8_t *)((bits & EVENT_MOTION)
+                        reinterpret_cast<const uint8_t *>((bits & EVENT_MOTION)
                             ? "DETECTED" : "NO MOTION"), 16, 1);
                     break;
             }
 
             if (bits & EVENT_ALARM)
                 ssd1306_draw_string(oled, 0, 48,
-                    (const uint8_t *)"ALARM", 16, 1);
+                    reinterpret_cast<const uint8_t *>("ALARM"), 16, 1);
 
             ssd1306_refresh_gram(oled);
         }
