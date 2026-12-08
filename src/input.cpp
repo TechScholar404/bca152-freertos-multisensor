@@ -1,3 +1,4 @@
+
 #include "input.h"
 #include "rtos_objects.h"
 #include "freertos/task.h"
@@ -22,16 +23,6 @@ void initInput()
     gpio_config(&encoder_config);
 }
 
-DisplayMode nextDisplayMode(DisplayMode mode, bool clockwise)
-{
-    int next = static_cast<int>(mode) + (clockwise ? 1 : -1);
-    if (next > static_cast<int>(DisplayMode::MOTION))
-        next = static_cast<int>(DisplayMode::TEMPERATURE);
-    if (next < static_cast<int>(DisplayMode::TEMPERATURE))
-        next = static_cast<int>(DisplayMode::MOTION);
-    return static_cast<DisplayMode>(next);
-}
-
 void InputTask(void *pvParameters)
 {
     int lastCLK = gpio_get_level(ENCODER_CLK);
@@ -47,7 +38,11 @@ void InputTask(void *pvParameters)
         int currentDT = gpio_get_level(ENCODER_DT);
 
         if (currentCLK != lastCLK && currentCLK == 1) {
-            currentMode = nextDisplayMode(currentMode.load(), currentDT == 0);
+            DisplayMode mode = currentMode.load();
+
+            currentMode = (currentDT == 0)
+                ? nextDisplayMode(mode)
+                : previousDisplayMode(mode);
         }
 
         lastCLK = currentCLK;
