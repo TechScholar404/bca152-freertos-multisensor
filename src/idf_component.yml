@@ -1,2 +1,1 @@
-dependencies:
-  espressif/ssd1306: "^1.0.4"
+dependencies: {}
