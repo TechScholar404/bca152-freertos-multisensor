@@ -1,12 +1,10 @@
-
 #pragma once
 
 #include "display.h"
 
 void initInput();
 
-inline DisplayMode nextDisplayMode(
-    DisplayMode mode, bool clockwise = true)
+inline DisplayMode nextDisplayMode(DisplayMode mode, bool clockwise = true)
 {
     int next = static_cast<int>(mode) + (clockwise ? 1 : -1);
 
